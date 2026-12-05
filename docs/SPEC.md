@@ -943,9 +943,15 @@ Dashboard composition (child composables, state hoisted from `DashboardViewModel
 `PermissionsHealthCard` (only when issues; errorContainer), `TempDialSection` (big circle: `temp` large,
 `/ reqTemp` below, ring = progress 40..75; label Greje/Održava/Isključen from `heatReq`/`on`; boost tint),
 chips row (`avShw` tuševa, `rmTm` "još HH:mm", Eco badge), `ActiveSourceCard` (one line: why + what's next; during a boost an X that cancels it, same path as "Prekini boost", plus "Posle boosta: …" = the planner state it reverts to;
-tap navigates to the source), `QuickActionsRow` (Boost / Ugasi / Temp stepper = mini HBT-style bump valid
-until next transition — implemented as `DayReplacement`-free direct temp override: a `HeatByTime` with
-`eventTime = nextTransition.at`, `holdMinutes = 0`, eco untouched), `+ Jednokratno…` entry.
+tap navigates to the source), `QuickActionsRow` (Boost / Ugasi / Temp / Jednokratno…). **Temp** opens a card: stepper + two modes —
+*Dogrej i prekini* (default: a `HeatByTime` with `eventTime = now` and `holdMinutes` up to the next transition, eco untouched;
+`TempWatchWorker` polls every 3 min via the `ACTION_TEMP_WATCH` alarm and cancels the override the moment the water reaches
+the target, so the planner state returns) and *Drži do vremena* (same override, `holdMinutes` up to a picked clock time,
+cap 720 min = `ScheduleRepository.MAX_HOLD_MINUTES`; the HBT sheet keeps its own 0–180 slider) — plus a switch
+*Javi kad dostigne X °C* (default on) that posts `notif_temp_reached` in either mode. The watch (`TempWatch`: hbtId,
+target, endOnReach, notify) lives in the DataStore runtime state, no Room change; it is dropped silently when its
+override disappears, and re-armed by `RescheduleWorker` after a reboot. A new bump cancels the watched previous one.
+Boost stays "što pre" (eco off, 90 s polling). `+ Jednokratno…` entry.
 Pull-to-refresh honors 30 s min interval (button disabled with countdown). "Ažurirano pre 42 s" caption.
 
 `HealthIssue` enum (ui-local): `EXACT_ALARMS_OFF`, `BATTERY_OPTIMIZED`, `NOTIFICATIONS_BLOCKED`,

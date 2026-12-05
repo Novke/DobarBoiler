@@ -25,6 +25,7 @@ import rs.novica.dobarboiler.domain.HeatingWindow
 import rs.novica.dobarboiler.domain.MaintainMode
 import rs.novica.dobarboiler.domain.ManualChangePolicy
 import rs.novica.dobarboiler.domain.OutsideWindowBehavior
+import rs.novica.dobarboiler.domain.TempWatch
 
 /** SPEC §4.4 — assembled app settings (engine config + zone + reassert delay). */
 data class AppSettings(
@@ -42,6 +43,7 @@ data class RuntimeState(
     val manualHoldUntil: Instant?,           // SPEC §7.4
     val lastCloudContactAt: Instant?,
     val deviceOfflineSince: Instant? = null, // SPEC §7.5 — first M2M 404 of the current outage
+    val tempWatch: TempWatch? = null,        // "Temp" bump: end/notify when the water reaches the target
 )
 
 /** Process-wide singleton DataStore for the "settings" file. */
@@ -170,6 +172,10 @@ class SettingsStore(context: Context) : SyncStateStore {
         val RT_MANUAL_HOLD_UNTIL = longPreferencesKey("rt_manual_hold_until")
         val RT_LAST_CLOUD_CONTACT_AT = longPreferencesKey("rt_last_cloud_contact_at")
         val RT_DEVICE_OFFLINE_SINCE = longPreferencesKey("rt_device_offline_since")
+        val RT_TW_HBT_ID = longPreferencesKey("rt_tw_hbt_id")
+        val RT_TW_TARGET = intPreferencesKey("rt_tw_target")
+        val RT_TW_END_ON_REACH = booleanPreferencesKey("rt_tw_end_on_reach")
+        val RT_TW_NOTIFY = booleanPreferencesKey("rt_tw_notify")
         val SYNC_INSTALL_ID = stringPreferencesKey("rt_install_id")
         val SYNC_LAST_ACTION_ID = longPreferencesKey("rt_last_uploaded_action_id")
         val SYNC_INTENT_JSON = stringPreferencesKey("rt_last_intent_json")
@@ -278,6 +284,14 @@ class SettingsStore(context: Context) : SyncStateStore {
         manualHoldUntil = this[K.RT_MANUAL_HOLD_UNTIL]?.let(Instant::ofEpochMilli),
         lastCloudContactAt = this[K.RT_LAST_CLOUD_CONTACT_AT]?.let(Instant::ofEpochMilli),
         deviceOfflineSince = this[K.RT_DEVICE_OFFLINE_SINCE]?.let(Instant::ofEpochMilli),
+        tempWatch = this[K.RT_TW_HBT_ID]?.let { id ->
+            TempWatch(
+                hbtId = id,
+                targetTemp = this[K.RT_TW_TARGET] ?: return@let null,
+                endOnReach = this[K.RT_TW_END_ON_REACH] ?: false,
+                notify = this[K.RT_TW_NOTIFY] ?: false,
+            )
+        },
     )
 
     private fun MutablePreferences.write(r: RuntimeState) {
@@ -288,6 +302,10 @@ class SettingsStore(context: Context) : SyncStateStore {
         setOrRemove(K.RT_MANUAL_HOLD_UNTIL, r.manualHoldUntil?.toEpochMilli())
         setOrRemove(K.RT_LAST_CLOUD_CONTACT_AT, r.lastCloudContactAt?.toEpochMilli())
         setOrRemove(K.RT_DEVICE_OFFLINE_SINCE, r.deviceOfflineSince?.toEpochMilli())
+        setOrRemove(K.RT_TW_HBT_ID, r.tempWatch?.hbtId)
+        setOrRemove(K.RT_TW_TARGET, r.tempWatch?.targetTemp)
+        setOrRemove(K.RT_TW_END_ON_REACH, r.tempWatch?.endOnReach)
+        setOrRemove(K.RT_TW_NOTIFY, r.tempWatch?.notify)
     }
 
     private fun Preferences.toSyncState(): SyncState = SyncState(

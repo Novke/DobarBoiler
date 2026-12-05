@@ -19,6 +19,11 @@ class RescheduleWorker(
 
     override suspend fun doWork(): Result {
         val container = (applicationContext as App).container
+        // Alarms do not survive a reboot: pick the "Temp" watch chain back up (the worker
+        // forgets the watch by itself when its override is gone).
+        if (container.settings.runtimeSnapshot().tempWatch != null) {
+            container.alarmScheduler.armTempWatch(container.clock.instant().plusSeconds(60))
+        }
         return when (val outcome = container.converger.converge(Triggers.BOOT, pollFresh = true)) {
             is ConvergeOutcome.Converged, is ConvergeOutcome.Skipped -> Result.success()
             is ConvergeOutcome.Failed -> {
