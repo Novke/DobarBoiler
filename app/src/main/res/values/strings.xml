@@ -63,6 +63,17 @@
     <string name="btn_check_again">Proveri ponovo</string>
     <string name="btn_apply">Primeni</string>
 
+    <!-- Temp bump -->
+    <string name="temp_mode_reach">Dogrej i prekini</string>
+    <string name="temp_mode_reach_desc">Greje do %1$d °C pa se vraća na plan. Bez žurbe: eco ostaje kako jeste.</string>
+    <string name="temp_mode_reach_eta">Procena: ~%1$s</string>
+    <string name="temp_mode_hold">Drži do vremena</string>
+    <string name="temp_mode_hold_desc">Održava %1$d °C do izabranog sata.</string>
+    <string name="temp_hold_until">Do</string>
+    <string name="temp_notify_reached">Javi kad dostigne %1$d °C</string>
+    <string name="temp_boost_hint">Treba brzo? Boost je „što pre”: eco isključen, češće provere.</string>
+    <string name="notif_temp_reached">Voda dostigla %1$d °C</string>
+
     <!-- Vacation -->
     <string name="vac_title">Isključi bojler</string>
     <string name="vac_when_back">Kada da se ponovo uključi?</string>

@@ -29,6 +29,7 @@ class AlarmReceiver : BroadcastReceiver() {
             AlarmScheduler.ACTION_TRANSITION -> TransitionWorker::class.java to UNIQUE_TRANSITION
             AlarmScheduler.ACTION_BAND_TICK -> BandWorker::class.java to UNIQUE_BAND
             AlarmScheduler.ACTION_BOOST_TIMEOUT -> BoostTimeoutWorker::class.java to UNIQUE_BOOST_TIMEOUT
+            AlarmScheduler.ACTION_TEMP_WATCH -> TempWatchWorker::class.java to UNIQUE_TEMP_WATCH
             else -> return
         }
         WorkManager.getInstance(context).enqueueUniqueWork(
@@ -42,6 +43,7 @@ class AlarmReceiver : BroadcastReceiver() {
         const val UNIQUE_TRANSITION = "transition"
         const val UNIQUE_BAND = "band"
         const val UNIQUE_BOOST_TIMEOUT = "boostTimeout"
+        const val UNIQUE_TEMP_WATCH = "tempWatch"
 
         /**
          * Shared request shape for all alarm-driven work (SPEC §6.3): expedited with

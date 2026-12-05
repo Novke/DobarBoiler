@@ -39,6 +39,7 @@ class Notifier(private val context: Context) {
         const val ID_BOOST_ONGOING = 3001
         const val ID_BOOST_DONE = 3002
         const val ID_BOOST_TIMEOUT = 3003
+        const val ID_TEMP_REACHED = 3004
 
         /**
          * Boolean extra on the content intent. `true` on ERRORS-channel notifications —
@@ -206,6 +207,16 @@ class Notifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
         post(ID_BOOST_DONE, notification)
+    }
+
+    /** "Temp" bump: the water reached the requested temperature. */
+    fun tempReached(target: Int) {
+        val text = context.getString(R.string.notif_temp_reached, target)
+        val notification = builder(Channels.BOOST, ID_TEMP_REACHED, openHistory = false)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        post(ID_TEMP_REACHED, notification)
     }
 
     /** Boost hit its maximum duration before reaching the target. */

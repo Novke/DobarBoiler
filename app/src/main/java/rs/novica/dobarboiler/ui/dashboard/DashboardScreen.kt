@@ -5,6 +5,7 @@ package rs.novica.dobarboiler.ui.dashboard
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,9 +36,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -57,6 +60,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import rs.novica.dobarboiler.R
@@ -67,6 +71,7 @@ import rs.novica.dobarboiler.ui.common.Fmt
 import rs.novica.dobarboiler.ui.common.HealthIssue
 import rs.novica.dobarboiler.ui.common.SourceUi
 import rs.novica.dobarboiler.ui.common.TempStepper
+import rs.novica.dobarboiler.ui.common.TimePickerField
 import rs.novica.dobarboiler.ui.common.containerViewModel
 import rs.novica.dobarboiler.ui.common.labelRes
 import rs.novica.dobarboiler.ui.common.sourceText
@@ -161,8 +166,11 @@ fun DashboardScreen(
                     TempBumpCard(
                         initial = state.currentReqTemp,
                         maxTemp = state.maxSelectableTemp,
-                        onApply = { temp ->
-                            vm.tempBump(temp)
+                        currentTemp = state.snapshot?.temp,
+                        ratePerHour = state.heatRatePerHour,
+                        defaultHoldUntil = state.defaultHoldUntil,
+                        onApply = { temp, mode, holdUntil, notify ->
+                            vm.tempBump(temp, mode, holdUntil, notify)
                             showTempBump = false
                         },
                     )
@@ -499,9 +507,29 @@ private fun QuickAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
+/** "Dogrej i prekini" ETA, "~45 min" / "~1 h 5 min"; null when there is nothing to heat. */
+internal fun heatEtaLabel(currentTemp: Double?, target: Int, ratePerHour: Double): String? {
+    val delta = target - (currentTemp ?: return null)
+    if (delta <= 0.5 || ratePerHour <= 0) return null
+    val minutes = (delta / ratePerHour * 60).roundToInt().coerceAtLeast(1)
+    return if (minutes < 60) "$minutes min" else "${minutes / 60} h ${minutes % 60} min"
+}
+
 @Composable
-private fun TempBumpCard(initial: Int, maxTemp: Int, onApply: (Int) -> Unit) {
+private fun TempBumpCard(
+    initial: Int,
+    maxTemp: Int,
+    currentTemp: Double?,
+    ratePerHour: Double,
+    defaultHoldUntil: java.time.LocalTime?,
+    onApply: (Int, TempBumpMode, java.time.LocalTime?, Boolean) -> Unit,
+) {
     var temp by remember { mutableIntStateOf(initial.coerceIn(40, maxTemp)) }
+    var mode by remember { mutableStateOf(TempBumpMode.REACH_AND_STOP) }
+    var notify by remember { mutableStateOf(true) }
+    var holdUntil by remember {
+        mutableStateOf(defaultHoldUntil ?: java.time.LocalTime.now().plusHours(2).withSecond(0).withNano(0))
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             Modifier
@@ -511,11 +539,73 @@ private fun TempBumpCard(initial: Int, maxTemp: Int, onApply: (Int) -> Unit) {
         ) {
             TempStepper(value = temp, onValueChange = { temp = it }, range = 40..maxTemp)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { onApply(temp) }) {
-                    Text(stringResource(R.string.btn_apply))
-                }
+
+            TempModeRow(
+                selected = mode == TempBumpMode.REACH_AND_STOP,
+                title = stringResource(R.string.temp_mode_reach),
+                desc = stringResource(R.string.temp_mode_reach_desc, temp) +
+                    (heatEtaLabel(currentTemp, temp, ratePerHour)
+                        ?.let { " " + stringResource(R.string.temp_mode_reach_eta, it) } ?: ""),
+                onSelect = { mode = TempBumpMode.REACH_AND_STOP },
+            )
+            TempModeRow(
+                selected = mode == TempBumpMode.HOLD,
+                title = stringResource(R.string.temp_mode_hold),
+                desc = stringResource(R.string.temp_mode_hold_desc, temp),
+                onSelect = { mode = TempBumpMode.HOLD },
+            )
+            if (mode == TempBumpMode.HOLD) {
+                TimePickerField(
+                    label = stringResource(R.string.temp_hold_until),
+                    value = holdUntil,
+                    onValueChange = { holdUntil = it },
+                )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.temp_notify_reached, temp),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = notify, onCheckedChange = { notify = it })
+            }
+            Spacer(Modifier.height(8.dp))
+            FilledTonalButton(onClick = {
+                onApply(temp, mode, holdUntil.takeIf { mode == TempBumpMode.HOLD }, notify)
+            }) {
+                Text(stringResource(R.string.btn_apply))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.temp_boost_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TempModeRow(selected: Boolean, title: String, desc: String, onSelect: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column(Modifier.padding(start = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
