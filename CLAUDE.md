@@ -28,9 +28,11 @@ by polling.
 
 ## Commands
 
-The Gradle wrapper is **not committed** (only `gradle/wrapper/gradle-wrapper.properties`, Gradle 8.14.3) and this
-box has **no Android SDK and no Gradle** yet, so nothing builds here until both are installed
-(`gradle wrapper` once, SDK `platforms;android-35` + build-tools, `sdk.dir` in `local.properties`). JDK 21 is present.
+The Gradle wrapper (8.14.3) is committed. On novica-dev the Android SDK lives in `/data/android-sdk`
+(`platforms;android-35`, `build-tools;35.0.0`, `platform-tools`, installed 2026-10-19); each checkout or worktree
+needs a gitignored `local.properties` with `sdk.dir=/data/android-sdk`. `~/.gradle` is a symlink to
+`/data/gradle-home` because the root disk is small. JDK 21. A cold build takes ~10 min; use `--no-daemon` for
+one-off runs.
 
 ```bash
 ./gradlew assembleDebug                      # debug APK
@@ -71,6 +73,20 @@ docker compose -f server/docker-compose.yml up -d --build              # redeplo
 - `consSequencesApi8` semantics (verified live): `p=1` = 24 closed **2 h** buckets aligned to even local hours,
   `p=3` = previous + current month by day up to yesterday, `p=4` = months ending with the last completed one.
 - The pytest suite truncates `dobarboiler_test`; never point a running container at it while tests run.
+
+## Releases (read `docs/release.md` before touching them)
+
+- **Only Novica releases.** Never run `tools/release-apk.sh` without `--preview` (nor GitGud's **Izdaj APK**)
+  unless Novica explicitly asked for a release in the current conversation. A merged PR, a finished task or
+  green tests are not a request; do not offer it as the "logical next step" either beyond one sentence.
+  `bash tools/release-apk.sh --preview` (next version + changelog, publishes nothing) is always allowed.
+- **Every PR description carries a release block** that you choose without asking: `Release: major|minor|patch|none`
+  plus 1–3 Serbian, user-facing `- ` changelog bullets (`major` only when Novica says so; rubric in
+  `docs/release.md`). A release takes the biggest step since the last `vX.Y.Z` tag; tags are the only source of
+  truth, never create or move one by hand and never write a version number into the code.
+- After a release the phone offers the update itself (dashboard card **Ažuriraj**, Podešavanja → Verzije).
+  APKs must be signed with the stable key `/data/keys/dobarboiler/signing.keystore` (configured in
+  `~/.gradle/gradle.properties`), or the phone refuses them as an update. Details and key restore: `docs/release.md`.
 
 ## Where the truth lives
 
@@ -114,6 +130,9 @@ Key rules that are easy to break:
 - Alarms: `setExactAndAllowWhileIdle` only, fixed request codes so re-arming replaces. `AlarmReceiver` does zero
   I/O and only enqueues expedited WorkManager jobs; retries are WorkManager backoff (7 attempts), plus an extra
   30 min chain when a window-end OFF fails (that one costs money).
+- **Boiler without power** (its switch trips): the cloud answers `500 "M2M platform error … (Http status: 404)"`,
+  mapped to `AristonException.DeviceOffline`. `DeviceLinkMonitor` + `LinkCheckWorker` (15 min) turn it into an
+  ongoing "Bojler je van mreže" alert after 3 min and clear it on the first fresh read (SPEC §7.5).
 - Window times are `LocalTime` converted per date in the configured zone (default `Europe/Belgrade`; DST gap →
   first valid instant, overlap → earlier offset). HBT, vacation and boost use `Instant`.
 

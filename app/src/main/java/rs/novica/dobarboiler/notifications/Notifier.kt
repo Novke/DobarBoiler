@@ -31,11 +31,15 @@ class Notifier(private val context: Context) {
         const val ID_PERMISSION_PROBLEM = 1002
         const val ID_AUTH_FAILED = 1003
         const val ID_HBT_LATE = 1004
+        const val ID_DEVICE_OFFLINE = 1005
         const val ID_MANUAL_CHANGE = 2001
         const val ID_SCHEDULED_EVENT = 2002
+        const val ID_DEVICE_ONLINE = 2003
+        const val ID_UPDATE_AVAILABLE = 2004
         const val ID_BOOST_ONGOING = 3001
         const val ID_BOOST_DONE = 3002
         const val ID_BOOST_TIMEOUT = 3003
+        const val ID_TEMP_REACHED = 3004
 
         /**
          * Boolean extra on the content intent. `true` on ERRORS-channel notifications —
@@ -52,6 +56,9 @@ class Notifier(private val context: Context) {
          * since the timeout fires exactly at `boostMaxDuration`.
          */
         private const val MAX_DURATION_LABEL = "maksimalnog trajanja"
+
+        /** Accent for the offline alert (Material red 700). */
+        private const val OFFLINE_RED = 0xFFD32F2F.toInt()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -103,6 +110,29 @@ class Notifier(private val context: Context) {
         post(ID_HBT_LATE, notification)
     }
 
+    /**
+     * The boiler's gateway is unreachable — almost always a tripped power switch (SPEC §7.5).
+     * Ongoing and not auto-cancelled, so "Obriši sve" leaves it alone; re-posted on every
+     * offline observation (≤ 15 min apart), so it comes back if swiped away (Android 14+
+     * lets the user swipe ongoing notifications). Alerts only when it is not already shown.
+     * Removed by [deviceOnline].
+     */
+    fun deviceOffline(sinceLabel: String) {
+        val text = context.getString(R.string.notif_device_offline, sinceLabel)
+        val notification = builder(Channels.ERRORS, ID_DEVICE_OFFLINE, openHistory = false)
+            .setContentTitle(context.getString(R.string.notif_device_offline_title))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setColor(OFFLINE_RED)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .build()
+        post(ID_DEVICE_OFFLINE, notification)
+    }
+
     // ---------------------------------------------------------------------------------------
     // EVENTS channel ("dogadjaji", LOW, silent)
     // ---------------------------------------------------------------------------------------
@@ -140,7 +170,12 @@ class Notifier(private val context: Context) {
      * `BoostService` uses it for `startForeground(3001, ...)` and re-posts it on every 90 s poll.
      * Silent + only-alert-once so the periodic updates never make a sound (R11 "LOW ongoing").
      */
-    fun boostOngoing(currentTemp: Double, target: Int, etaMinutes: Long?): Notification {
+    fun boostOngoing(
+        currentTemp: Double,
+        target: Int,
+        etaMinutes: Long?,
+        cancelIntent: PendingIntent? = null,
+    ): Notification {
         val text = context.getString(
             R.string.boost_notif,
             currentTemp.roundToInt(),
@@ -156,6 +191,11 @@ class Notifier(private val context: Context) {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply {
+                if (cancelIntent != null) {
+                    addAction(0, context.getString(R.string.action_cancel_boost), cancelIntent)
+                }
+            }
             .build()
     }
 
@@ -167,6 +207,16 @@ class Notifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
         post(ID_BOOST_DONE, notification)
+    }
+
+    /** "Temp" bump: the water reached the requested temperature. */
+    fun tempReached(target: Int) {
+        val text = context.getString(R.string.notif_temp_reached, target)
+        val notification = builder(Channels.BOOST, ID_TEMP_REACHED, openHistory = false)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        post(ID_TEMP_REACHED, notification)
     }
 
     /** Boost hit its maximum duration before reaching the target. */
@@ -182,6 +232,29 @@ class Notifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
         post(ID_BOOST_TIMEOUT, notification)
+    }
+
+    /** The boiler answers again: drop the offline alert and leave a silent note. */
+    fun deviceOnline(outageLabel: String) {
+        NotificationManagerCompat.from(context).cancel(ID_DEVICE_OFFLINE)
+        val text = context.getString(R.string.notif_device_online, outageLabel)
+        val notification = builder(Channels.EVENTS, ID_DEVICE_ONLINE, openHistory = false)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        post(ID_DEVICE_ONLINE, notification)
+    }
+
+    /** A new app version was published; tapping opens the app, whose dashboard offers "Ažuriraj". */
+    fun updateAvailable(version: String, firstChange: String?) {
+        val text = context.getString(R.string.notif_update_available, version) +
+            (firstChange?.let { "\n$it" } ?: "")
+        val notification = builder(Channels.EVENTS, ID_UPDATE_AVAILABLE, openHistory = false)
+            .setContentText(context.getString(R.string.notif_update_available, version))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .build()
+        post(ID_UPDATE_AVAILABLE, notification)
     }
 
     /** Removes the ongoing boost notification (service death / cancel paths). */

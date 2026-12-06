@@ -15,9 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import rs.novica.dobarboiler.BuildConfig
 import rs.novica.dobarboiler.api.AristonApiClient
 import rs.novica.dobarboiler.api.AristonHttpClient
 import rs.novica.dobarboiler.data.ActionLogRepository
+import rs.novica.dobarboiler.data.ServerSync
+import rs.novica.dobarboiler.api.HistoryApiClient
+import rs.novica.dobarboiler.api.ReleaseClient
+import rs.novica.dobarboiler.data.AppUpdater
+import rs.novica.dobarboiler.scheduling.ServerSyncWorker
 import rs.novica.dobarboiler.data.AppDatabase
 import rs.novica.dobarboiler.data.CredentialStore
 import rs.novica.dobarboiler.data.DeviceRepository
@@ -28,6 +34,8 @@ import rs.novica.dobarboiler.domain.SchedulerEngine
 import rs.novica.dobarboiler.notifications.Notifier
 import rs.novica.dobarboiler.scheduling.AlarmScheduler
 import rs.novica.dobarboiler.scheduling.Converger
+import rs.novica.dobarboiler.scheduling.DeviceLinkMonitor
+import rs.novica.dobarboiler.scheduling.LinkCheckWorker
 import rs.novica.dobarboiler.scheduling.WatchdogWorker
 
 /**
@@ -80,11 +88,34 @@ class AppContainer(private val app: Application) {
 
     val actionLog: ActionLogRepository by lazy { ActionLogRepository(db) }
 
+    /** In-app updates from http://novica-dev/boiler-apk/ (docs/release.md). */
+    val updater: AppUpdater by lazy {
+        AppUpdater(app, ReleaseClient(json = json), BuildConfig.VERSION_CODE, clock)
+    }
+
+    /** History-server upload (design §5.1); null client = server not configured → no-op. */
+    val serverSync: ServerSync by lazy {
+        ServerSync(
+            fetchAfter = { after, limit -> actionLog.after(after, limit) },
+            store = settings,
+            clientFactory = {
+                val url = credentialStore.historyServerUrl
+                val token = credentialStore.historyServerToken
+                if (url == null || token == null) null else HistoryApiClient(url, token, json)
+            },
+            clock = clock,
+        )
+    }
+
     val engine: SchedulerEngine by lazy { DefaultSchedulerEngine(zone) }
 
     val alarmScheduler: AlarmScheduler by lazy { AlarmScheduler(app) }
 
     val notifier: Notifier by lazy { Notifier(app) }
+
+    val linkMonitor: DeviceLinkMonitor by lazy {
+        DeviceLinkMonitor(context = app, settings = settings, log = actionLog, notifier = notifier, clock = clock)
+    }
 
     val converger: Converger by lazy {
         Converger(
@@ -96,9 +127,16 @@ class AppContainer(private val app: Application) {
             log = actionLog,
             alarms = alarmScheduler,
             notifier = notifier,
+            link = linkMonitor,
             clock = clock,
         )
     }
+
+    /** Boiler reachability check every 15 min, unique "link_check", KEEP (SPEC §7.5). */
+    fun enqueueLinkCheck() = LinkCheckWorker.enqueuePeriodic(app)
+
+    /** Hourly history-server upload, unique "server_sync_periodic", KEEP. */
+    fun enqueueServerSync() = ServerSyncWorker.enqueuePeriodic(app)
 
     /** Periodic 6 h watchdog (SPEC §6.4): unique name "watchdog", KEEP, requires network. */
     fun enqueueWatchdog() {

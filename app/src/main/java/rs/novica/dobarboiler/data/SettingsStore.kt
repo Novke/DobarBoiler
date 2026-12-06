@@ -25,6 +25,7 @@ import rs.novica.dobarboiler.domain.HeatingWindow
 import rs.novica.dobarboiler.domain.MaintainMode
 import rs.novica.dobarboiler.domain.ManualChangePolicy
 import rs.novica.dobarboiler.domain.OutsideWindowBehavior
+import rs.novica.dobarboiler.domain.TempWatch
 
 /** SPEC §4.4 — assembled app settings (engine config + zone + reassert delay). */
 data class AppSettings(
@@ -41,6 +42,8 @@ data class RuntimeState(
     val lastAppliedAt: Instant?,
     val manualHoldUntil: Instant?,           // SPEC §7.4
     val lastCloudContactAt: Instant?,
+    val deviceOfflineSince: Instant? = null, // SPEC §7.5 — first M2M 404 of the current outage
+    val tempWatch: TempWatch? = null,        // "Temp" bump: end/notify when the water reaches the target
 )
 
 /** Process-wide singleton DataStore for the "settings" file. */
@@ -53,7 +56,7 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
  * Note: `EngineConfig.fallbackPreset` is a code-level constant and is deliberately
  * NOT persisted — [update] transforms that change it have no lasting effect.
  */
-class SettingsStore(context: Context) {
+class SettingsStore(context: Context) : SyncStateStore {
 
     private val ds: DataStore<Preferences> = context.applicationContext.settingsDataStore
 
@@ -75,6 +78,52 @@ class SettingsStore(context: Context) {
 
     suspend fun updateRuntime(transform: (RuntimeState) -> RuntimeState) {
         ds.edit { prefs -> prefs.write(transform(prefs.toRuntimeState())) }
+    }
+
+    /** Records [version] as the running build; returns whether it changed and the build recorded before (null = first start). */
+    suspend fun swapLoggedAppVersion(version: String): Pair<Boolean, String?> {
+        var changed = false
+        var previous: String? = null
+        ds.edit { prefs ->
+            previous = prefs[K.LOGGED_APP_VERSION]
+            if (previous != version) {
+                changed = true
+                prefs[K.LOGGED_APP_VERSION] = version
+            }
+        }
+        return changed to previous
+    }
+
+    /** True once per [versionCode]: the "nova verzija" notification is posted only the first time. */
+    suspend fun markUpdateNotified(versionCode: Int): Boolean {
+        var first = false
+        ds.edit { prefs ->
+            if (prefs[K.NOTIFIED_UPDATE_CODE] != versionCode) {
+                prefs[K.NOTIFIED_UPDATE_CODE] = versionCode
+                first = true
+            }
+        }
+        return first
+    }
+
+    // -- History-server sync (design §5.1) ----------------------------------------
+
+    val sync: Flow<SyncState> = ds.data.map { it.toSyncState() }
+
+    override suspend fun syncState(): SyncState = ds.data.first().toSyncState()
+
+    override suspend fun updateSync(transform: (SyncState) -> SyncState) {
+        ds.edit { prefs -> prefs.writeSync(transform(prefs.toSyncState())) }
+    }
+
+    /** Stores the Converger's current intent, but only when it differs from the stored one apart from its time. */
+    suspend fun recordIntent(intentJson: String) {
+        ds.edit { prefs ->
+            val current = prefs.toSyncState()
+            if (!IntentCodec.sameIntent(current.lastIntentJson, intentJson)) {
+                prefs.writeSync(current.copy(lastIntentJson = intentJson))
+            }
+        }
     }
 
     // -- Focused writers (hot paths) -------------------------------------------
@@ -122,6 +171,19 @@ class SettingsStore(context: Context) {
         val RT_LAST_APPLIED_AT = longPreferencesKey("rt_last_applied_at")
         val RT_MANUAL_HOLD_UNTIL = longPreferencesKey("rt_manual_hold_until")
         val RT_LAST_CLOUD_CONTACT_AT = longPreferencesKey("rt_last_cloud_contact_at")
+        val RT_DEVICE_OFFLINE_SINCE = longPreferencesKey("rt_device_offline_since")
+        val RT_TW_HBT_ID = longPreferencesKey("rt_tw_hbt_id")
+        val RT_TW_TARGET = intPreferencesKey("rt_tw_target")
+        val RT_TW_END_ON_REACH = booleanPreferencesKey("rt_tw_end_on_reach")
+        val RT_TW_NOTIFY = booleanPreferencesKey("rt_tw_notify")
+        val SYNC_INSTALL_ID = stringPreferencesKey("rt_install_id")
+        val SYNC_LAST_ACTION_ID = longPreferencesKey("rt_last_uploaded_action_id")
+        val SYNC_INTENT_JSON = stringPreferencesKey("rt_last_intent_json")
+        val SYNC_INTENT_UPLOADED_JSON = stringPreferencesKey("rt_last_intent_uploaded_json")
+        val SYNC_OK_AT = longPreferencesKey("rt_last_sync_ok_at")
+        val SYNC_ERROR = stringPreferencesKey("rt_last_sync_error")
+        val LOGGED_APP_VERSION = stringPreferencesKey("rt_logged_app_version")
+        val NOTIFIED_UPDATE_CODE = intPreferencesKey("rt_notified_update_code")
     }
 
     private fun Preferences.toAppSettings(): AppSettings {
@@ -221,6 +283,15 @@ class SettingsStore(context: Context) {
         lastAppliedAt = this[K.RT_LAST_APPLIED_AT]?.let(Instant::ofEpochMilli),
         manualHoldUntil = this[K.RT_MANUAL_HOLD_UNTIL]?.let(Instant::ofEpochMilli),
         lastCloudContactAt = this[K.RT_LAST_CLOUD_CONTACT_AT]?.let(Instant::ofEpochMilli),
+        deviceOfflineSince = this[K.RT_DEVICE_OFFLINE_SINCE]?.let(Instant::ofEpochMilli),
+        tempWatch = this[K.RT_TW_HBT_ID]?.let { id ->
+            TempWatch(
+                hbtId = id,
+                targetTemp = this[K.RT_TW_TARGET] ?: return@let null,
+                endOnReach = this[K.RT_TW_END_ON_REACH] ?: false,
+                notify = this[K.RT_TW_NOTIFY] ?: false,
+            )
+        },
     )
 
     private fun MutablePreferences.write(r: RuntimeState) {
@@ -230,6 +301,29 @@ class SettingsStore(context: Context) {
         setOrRemove(K.RT_LAST_APPLIED_AT, r.lastAppliedAt?.toEpochMilli())
         setOrRemove(K.RT_MANUAL_HOLD_UNTIL, r.manualHoldUntil?.toEpochMilli())
         setOrRemove(K.RT_LAST_CLOUD_CONTACT_AT, r.lastCloudContactAt?.toEpochMilli())
+        setOrRemove(K.RT_DEVICE_OFFLINE_SINCE, r.deviceOfflineSince?.toEpochMilli())
+        setOrRemove(K.RT_TW_HBT_ID, r.tempWatch?.hbtId)
+        setOrRemove(K.RT_TW_TARGET, r.tempWatch?.targetTemp)
+        setOrRemove(K.RT_TW_END_ON_REACH, r.tempWatch?.endOnReach)
+        setOrRemove(K.RT_TW_NOTIFY, r.tempWatch?.notify)
+    }
+
+    private fun Preferences.toSyncState(): SyncState = SyncState(
+        installId = this[K.SYNC_INSTALL_ID],
+        lastUploadedActionId = this[K.SYNC_LAST_ACTION_ID] ?: 0L,
+        lastIntentJson = this[K.SYNC_INTENT_JSON],
+        lastIntentUploadedJson = this[K.SYNC_INTENT_UPLOADED_JSON],
+        lastSyncOkAt = this[K.SYNC_OK_AT]?.let(Instant::ofEpochMilli),
+        lastSyncError = this[K.SYNC_ERROR],
+    )
+
+    private fun MutablePreferences.writeSync(s: SyncState) {
+        setOrRemove(K.SYNC_INSTALL_ID, s.installId)
+        this[K.SYNC_LAST_ACTION_ID] = s.lastUploadedActionId
+        setOrRemove(K.SYNC_INTENT_JSON, s.lastIntentJson)
+        setOrRemove(K.SYNC_INTENT_UPLOADED_JSON, s.lastIntentUploadedJson)
+        setOrRemove(K.SYNC_OK_AT, s.lastSyncOkAt?.toEpochMilli())
+        setOrRemove(K.SYNC_ERROR, s.lastSyncError)
     }
 
     private fun <T> MutablePreferences.setOrRemove(key: Preferences.Key<T>, value: T?) {

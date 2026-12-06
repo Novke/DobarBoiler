@@ -172,7 +172,7 @@ class ScheduleRepository(
             eventAt = eventTime,
             targetTemp = targetTemp.coerceIn(40, 75),
             eco = eco,
-            holdMinutes = holdMinutes.coerceIn(0, 180),
+            holdMinutes = holdMinutes.coerceIn(0, MAX_HOLD_MINUTES),
             createdAt = Instant.now(),
             status = HeatByTimeEntity.STATUS_ACTIVE,
         ),
@@ -264,5 +264,7 @@ class ScheduleRepository(
     private companion object {
         const val KEEP_SAMPLES_PER_FLAG = 50
         const val PRUNE_AFTER_DAYS = 7L
+        /** Longest hold the Temp bump may ask for (the HBT sheet keeps its own 0–180 slider). */
+        const val MAX_HOLD_MINUTES = 720
     }
 }

@@ -56,6 +56,46 @@ class AristonHttpClientTest {
         server.shutdown()
     }
 
+    // ------------------------------------------------------------------ plants
+
+    /** Shape of a real `velis/plants` record (2026-11-10): `lnk` is a number, not a boolean. */
+    private val plantsJson = """
+        [{
+          "gw": "ABCDEF012345", "sn": "0724222W0160", "name": "Kupatilo",
+          "sys": 4, "wheType": 8, "wheModelType": 27, "lnk": 1,
+          "gwFwVer": {"FwVer1": "03.02.00", "FwVer2": "014.115.27"},
+          "loc": {"country": "RS", "lat": 44.7, "lng": 20.5},
+          "mqttApiVersion": 8, "isOffline48H": false
+        }]
+    """.trimIndent()
+
+    @Test
+    fun `listVelisPlants accepts lnk as a number`() = runBlocking {
+        creds.storeToken("tok")
+        server.enqueue(MockResponse().setResponseCode(200).setBody(plantsJson))
+
+        val plants = client.listVelisPlants()
+
+        assertEquals(1, plants.size)
+        assertEquals("ABCDEF012345", plants[0].gw)
+        assertEquals(4, plants[0].sys)
+        assertTrue(plants[0].online)
+    }
+
+    @Test
+    fun `listVelisPlants maps lnk 0 and false to offline, true to online`() = runBlocking {
+        creds.storeToken("tok")
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"gw":"A","sys":4,"lnk":0},{"gw":"B","sys":4,"lnk":false},{"gw":"C","sys":4,"lnk":true},{"gw":"D","sys":4}]""",
+            ),
+        )
+
+        val online = client.listVelisPlants().map { it.online }
+
+        assertEquals(listOf(false, false, true, false), online)
+    }
+
     // ------------------------------------------------------------------ login
 
     @Test
@@ -291,6 +331,41 @@ class AristonHttpClientTest {
             fail("expected Transient")
         } catch (e: AristonException.Transient) {
             assertTrue(e.message!!.contains("502"))
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `M2M 404 from the gateway throws DeviceOffline without retry`() = runBlocking {
+        creds.storeToken("tok")
+        // Verbatim body the cloud returned for the whole 2026-10-27..29 power outage.
+        server.enqueue(
+            MockResponse().setResponseCode(500).setBody(
+                "\":-( M2M platform error from ABCDEF012345 (Http status: 404 - Not Found) (FailureId: 123456789)\"",
+            ),
+        )
+
+        try {
+            client.getState("ABCDEF012345")
+            fail("expected DeviceOffline")
+        } catch (e: AristonException.DeviceOffline) {
+            assertTrue(e.message!!.contains("M2M"))
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `M2M error with another inner status stays Transient`() = runBlocking {
+        creds.storeToken("tok")
+        val body = "\":-( M2M platform error from ABCDEF012345 (Http status: 408 - Request Timeout)\""
+        server.enqueue(MockResponse().setResponseCode(500).setBody(body))
+        server.enqueue(MockResponse().setResponseCode(500).setBody(body))
+
+        try {
+            client.getState("ABCDEF012345")
+            fail("expected Transient")
+        } catch (e: AristonException.Transient) {
+            // expected
         }
         assertEquals(2, server.requestCount)
     }

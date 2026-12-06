@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import rs.novica.dobarboiler.App
+import rs.novica.dobarboiler.api.AristonException
 
 /**
  * Full re-convergence after boot, app update, wall-clock/timezone change or exact-alarm
@@ -18,6 +19,11 @@ class RescheduleWorker(
 
     override suspend fun doWork(): Result {
         val container = (applicationContext as App).container
+        // Alarms do not survive a reboot: pick the "Temp" watch chain back up (the worker
+        // forgets the watch by itself when its override is gone).
+        if (container.settings.runtimeSnapshot().tempWatch != null) {
+            container.alarmScheduler.armTempWatch(container.clock.instant().plusSeconds(60))
+        }
         return when (val outcome = container.converger.converge(Triggers.BOOT, pollFresh = true)) {
             is ConvergeOutcome.Converged, is ConvergeOutcome.Skipped -> Result.success()
             is ConvergeOutcome.Failed -> {
@@ -30,7 +36,8 @@ class RescheduleWorker(
                     outcome = LogOutcomes.FAILED,
                     attempt = runAttemptCount + 1,
                 )
-                container.notifier.actionFailed(detail)
+                // A powerless boiler already has its own ongoing alert (§7.5).
+                if (outcome.error !is AristonException.DeviceOffline) container.notifier.actionFailed(detail)
                 Result.failure()
             }
         }

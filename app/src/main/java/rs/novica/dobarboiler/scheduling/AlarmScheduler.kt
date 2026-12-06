@@ -28,9 +28,11 @@ class AlarmScheduler(internal val context: Context) {
         const val ACTION_TRANSITION = "rs.novica.dobarboiler.ACTION_TRANSITION"
         const val ACTION_BAND_TICK = "rs.novica.dobarboiler.ACTION_BAND_TICK"
         const val ACTION_BOOST_TIMEOUT = "rs.novica.dobarboiler.ACTION_BOOST_TIMEOUT"
+        const val ACTION_TEMP_WATCH = "rs.novica.dobarboiler.ACTION_TEMP_WATCH"
         const val RC_TRANSITION = 1
         const val RC_BAND = 2
         const val RC_BOOST = 3
+        const val RC_TEMP_WATCH = 4
     }
 
     private val alarmManager: AlarmManager
@@ -46,6 +48,10 @@ class AlarmScheduler(internal val context: Context) {
     fun armBandTick(at: Instant) = arm(at, ACTION_BAND_TICK, RC_BAND)
 
     fun armBoostTimeout(at: Instant) = arm(at, ACTION_BOOST_TIMEOUT, RC_BOOST)
+
+    fun armTempWatch(at: Instant) = arm(at, ACTION_TEMP_WATCH, RC_TEMP_WATCH)
+
+    fun cancelTempWatch() = cancel(ACTION_TEMP_WATCH, RC_TEMP_WATCH)
 
     fun cancelBandTick() = cancel(ACTION_BAND_TICK, RC_BAND)
 

@@ -23,6 +23,7 @@ import kotlinx.serialization.json.Json
 import rs.novica.dobarboiler.R
 import rs.novica.dobarboiler.api.AristonException
 import rs.novica.dobarboiler.data.ActionLogRepository
+import rs.novica.dobarboiler.data.IntentCodec
 import rs.novica.dobarboiler.data.CredentialStore
 import rs.novica.dobarboiler.data.DeviceRepository
 import rs.novica.dobarboiler.data.ScheduleRepository
@@ -48,6 +49,9 @@ object LogKinds {
     const val OVERRIDE_EXPIRED = "OVERRIDE_EXPIRED"; const val MANUAL_CHANGE = "MANUAL_CHANGE_DETECTED"
     const val REASSERT = "REASSERT"; const val VERIFY = "VERIFY_POLL"; const val COMMAND_FAILED = "COMMAND_FAILED"
     const val DRIFT = "DRIFT_CORRECTED"; const val CONVERGE = "CONVERGE"
+    const val DEVICE_OFFLINE = "DEVICE_OFFLINE"; const val DEVICE_ONLINE = "DEVICE_ONLINE" // §7.5
+    const val USER_ACTION = "USER_ACTION" // a button in the app (what, with which values)
+    const val APP_UPDATED = "APP_UPDATED" // first start of a new APK version
 }
 
 /** `action_log.trig` values (SPEC §6.2 — frozen). */
@@ -121,6 +125,7 @@ class Converger(
     private val log: ActionLogRepository,
     private val alarms: AlarmScheduler,
     private val notifier: Notifier,
+    private val link: DeviceLinkMonitor,
     private val clock: Clock,
 ) {
 
@@ -134,6 +139,7 @@ class Converger(
     /** The whole app's heartbeat. Safe to call from anywhere, any time. */
     suspend fun converge(trigger: String, pollFresh: Boolean = true): ConvergeOutcome =
         convergeMutex.withLock { convergeLocked(trigger, pollFresh) }
+            .also { runCatching { ServerSyncWorker.enqueueSoon(alarms.context) } } // outside the lock; must never fail a converge
 
     private suspend fun convergeLocked(trigger: String, pollFresh: Boolean): ConvergeOutcome {
         // 1. Not onboarded → nothing to do.
@@ -148,7 +154,8 @@ class Converger(
         // Scheduled transitions outrank manual holds by definition (§7.4). Boost start/end
         // are explicit app-driven transitions and must assert the same way — otherwise a
         // mid-boost hold would silently block the boost revert (boiler left ON for hours).
-        if ((trigger == Triggers.ALARM || trigger == Triggers.BOOST) && preRuntime.manualHoldUntil != null) {
+        val assertive = ManualChangeRules.isAssertive(trigger)
+        if (assertive && preRuntime.manualHoldUntil != null) {
             settings.updateRuntime { it.copy(manualHoldUntil = null) }
         }
 
@@ -159,13 +166,16 @@ class Converger(
             return ConvergeOutcome.Failed(e)
         }
         val res = engine.resolve(now, inputs)
+        settings.recordIntent(IntentCodec.encode(res, now))
 
         // 3. Snapshot (rate-limited poll).
         val snapshot: DeviceSnapshot? = if (pollFresh) {
             try {
                 device.refresh(Duration.ofSeconds(30))
+                    .also { link.reportOnline(trigger, it.at) }
             } catch (e: Exception) {
                 if (e is AristonException.AuthFailed) notifier.authFailed()
+                if (e is AristonException.DeviceOffline) link.reportOffline(trigger)
                 log.log(
                     kind = LogKinds.COMMAND_FAILED, trig = trigger,
                     detail = "Upit stanja nije uspeo: ${e.message ?: e.javaClass.simpleName}",
@@ -185,13 +195,11 @@ class Converger(
         var skipCommands = runtime.manualHoldUntil?.let { now.isBefore(it) } == true
         var manualDetectedNow = false
 
-        // 4. Manual-change detection (§7.4).
-        if (!skipCommands) {
+        // 4. Manual-change detection (§7.4). Never on an assertive trigger: it would re-detect
+        // the change the hold was for and re-arm the hold at every transition.
+        if (!skipCommands && !assertive) {
             val applied = AppliedStateCodec.decode(runtime.lastAppliedStateJson)
-            val appliedAt = runtime.lastAppliedAt
-            val isExternal = applied != null && appliedAt != null && snapshot != null &&
-                snapshot.at.isAfter(appliedAt.plus(MANUAL_GRACE)) &&
-                !AppliedStateCodec.matches(applied, snapshot)
+            val isExternal = ManualChangeRules.isExternal(applied, runtime.lastAppliedAt, snapshot)
             if (isExternal) {
                 when (inputs.config.manualChangePolicy) {
                     ManualChangePolicy.RESPECT_UNTIL_NEXT_TRANSITION -> {
@@ -230,6 +238,7 @@ class Converger(
                     // of misclassifying our own half-applied state as an external manual change.
                     settings.updateRuntime { it.copy(lastAppliedStateJson = null, lastAppliedAt = null) }
                     if (e is AristonException.AuthFailed) notifier.authFailed()
+                    if (e is AristonException.DeviceOffline) link.reportOffline(trigger)
                     log.log(
                         kind = LogKinds.COMMAND_FAILED, trig = trigger,
                         detail = "Slanje ${cmds.size} komandi nije uspelo: ${e.message ?: e.javaClass.simpleName}",
@@ -252,6 +261,13 @@ class Converger(
                 notifyScheduledEvent(trigger, res, firedReason, now)
                 checkHbtLateStart(now, inputs, res, snapshot, trigger)
                 if (trigger != Triggers.VERIFY) enqueueVerify()
+            } else if (snapshot != null) {
+                // The device already matches the plan: that is the new baseline. An older one
+                // (e.g. the boost's "on") would read as a manual change on the next poll.
+                val appliedJson = AppliedStateCodec.encode(res.desired)
+                if (runtime.lastAppliedStateJson != appliedJson) {
+                    settings.updateRuntime { it.copy(lastAppliedStateJson = appliedJson, lastAppliedAt = now) }
+                }
             }
 
             // §6.6 — anti-legionella hygiene cycle on return from a >7-day vacation.
@@ -262,6 +278,23 @@ class Converger(
 
         // 6 + 7. Persist next transition, arm exactly one transition alarm, band/mid-window tick.
         armAlarms(now, res, inputs, trigger)
+
+        // A pass that sent nothing still explains itself (the "why did it not heat?" evidence).
+        if (commandsSent == 0 && !manualDetectedNow && ConvergeLogRules.logsQuietPass(trigger, skipCommands)) {
+            val observed = snapshot?.let { describeSnapshot(it) } ?: "stanje nepoznato"
+            val next = res.nextTransition?.let { "${it.reason} u ${timeLabel(it.at, now)}" } ?: "—"
+            log.log(
+                kind = LogKinds.CONVERGE, trig = trigger,
+                detail = if (skipCommands) {
+                    "Preskočeno — ručna promena važi do ${timeLabel(runtime.manualHoldUntil, now)}; " +
+                        "plan: ${describeDesired(res)}; bojler: $observed; sledeće: $next"
+                } else {
+                    "Bez komandi — bojler već odgovara planu: ${describeDesired(res)}; bojler: $observed; sledeće: $next"
+                },
+                // No stateJson: the history server reads it as "the app sent this" when attributing changes.
+                outcome = if (skipCommands) LogOutcomes.SKIPPED else LogOutcomes.SUCCESS,
+            )
+        }
 
         return if (skipCommands) {
             ConvergeOutcome.Skipped(if (manualDetectedNow) "manual change detected" else "manual hold active")
@@ -463,9 +496,6 @@ class Converger(
     }
 
     private companion object {
-        /** Grace for the slow device bus before a differing snapshot counts as external (§6.2 step 4). */
-        val MANUAL_GRACE: Duration = Duration.ofMinutes(3)
-
         /** Don't bother arming a mid-window check closer than this to `now`. */
         val MIN_MID_WINDOW_LEAD: Duration = Duration.ofMinutes(15)
     }
