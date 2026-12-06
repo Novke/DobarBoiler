@@ -38,5 +38,8 @@ Thumbs.db
 Desktop.ini
 .superpowers/
 
+# Python packaging artifacts
+*.egg-info/
+
 # --- GitGud per-machine run values ---
 .gitgud/run.local.json
