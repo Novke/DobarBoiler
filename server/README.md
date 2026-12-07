@@ -18,6 +18,19 @@ curl -s 127.0.0.1:8020/api/v1/health
 preview add boiler 8020                                # http://novica-dev/boiler/ on the tailnet
 ```
 
+## Redeploy
+
+```bash
+bash server/ops/deploy.sh --preview     # which commit is running, what changed in server/ since
+bash server/ops/deploy.sh               # build origin/master, tag the old image pre-<sha>, replace the container
+bash server/ops/deploy.sh --rollback    # put the newest pre-* image back
+```
+
+Builds from `git archive` of the ref (default `origin/master`), so it does not matter what a checkout has out. The running
+commit is the image label `dobarboiler.git-sha` and `/data/tmp/dobarboiler-server-deploy.last`. A failed health check rolls
+back by itself. `docker-disk-cleanup` keeps the 3 newest `pre-*` tags. Merging does not deploy: run it after a merge that
+touches `server/`.
+
 ## Test
 
 ```bash

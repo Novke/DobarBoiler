@@ -59,7 +59,7 @@ Design `docs/superpowers/specs/2026-10-18-boiler-history-mcp-ux-design.md`, oper
 ```bash
 bash server/ops/create-db.sh --test && bash server/ops/pytest.sh -q   # tests (disposable DB dobarboiler_test)
 bash server/ops/go-live.sh                                             # deploy, after SSM /dev/dobarboiler-server/env exists
-docker compose -f server/docker-compose.yml up -d --build              # redeploy
+bash server/ops/deploy.sh [--preview|--rollback|--ref REF]             # redeploy origin/master (rollback tag pre-<sha>, health check)
 ```
 
 - Container `dobarboiler-boilerd` on `127.0.0.1:8020`; tailnet `http://novica-dev/boiler/` (preview `boiler`);
